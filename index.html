@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Chart V5 (10 Col Support)</title>
+    <script src="https://unpkg.com/lightweight-charts@3.8.0/dist/lightweight-charts.standalone.production.js"></script>
+    <style>
+        body { margin: 0; background: #000; font-family: monospace; color: #ccc; overflow: hidden; display: flex; flex-direction: column; height: 100vh; }
+        
+        #controls {
+            padding: 10px; background: #1a1a1a; border-bottom: 1px solid #333;
+            flex-shrink: 0;
+        }
+
+        #chart-container { 
+            flex-grow: 1; position: relative;
+        }
+
+        #debug-console {
+            height: 100px; background: #111; border-top: 1px solid #333;
+            overflow-y: auto; padding: 5px; font-size: 10px; color: #0f0;
+            white-space: pre-wrap; flex-shrink: 0;
+        }
+        
+        button {
+            background: #26a69a; color: white; border: none; padding: 8px 15px;
+            border-radius: 4px; font-weight: bold; margin-top: 5px; cursor: pointer;
+        }
+        input { max-width: 100%; }
+        .err { color: #ff4444 !important; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+<div id="controls">
+    <div style="margin-bottom: 5px;">1. Загрузите файл (10 колонок):</div>
+    <input type="file" id="csvFileInput" accept=".csv"><br>
+    <button id="processBtn">2. ПОСТРОИТЬ ГРАФИК</button>
+</div>
+
+<div id="chart-container"></div>
+<div id="debug-console">Готов к работе...</div>
+
+<script>
+    const debugBox = document.getElementById('debug-console');
+    
+    function log(msg, isError = false) {
+        const d = new Date();
+        const time = d.getHours() + ":" + d.getMinutes() + ":" + d.getSeconds();
+        const line = document.createElement('div');
+        line.textContent = `[${time}] ${msg}`;
+        if (isError) line.className = 'err';
+        debugBox.appendChild(line);
+        debugBox.scrollTop = debugBox.scrollHeight;
+    }
+
+    let chart;
+    let candleSeries;
+    let volumeSeries;
+
+    // --- Инициализация графика ---
+    function initChart() {
+        try {
+            if (typeof LightweightCharts === 'undefined') {
+                throw new Error("Библиотека не загружена. Проверьте интернет.");
+            }
+
+            const container = document.getElementById('chart-container');
+            chart = LightweightCharts.createChart(container, {
+                layout: { backgroundColor: '#000000', textColor: '#ccc' },
+                grid: { vertLines: { color: '#222' }, horzLines: { color: '#222' } },
+                timeScale: { borderColor: '#444', timeVisible: true, secondsVisible: false },
+                rightPriceScale: { borderColor: '#444' }
+            });
+
+            candleSeries = chart.addCandlestickSeries({
+                upColor: '#26a69a', downColor: '#ef5350',
+                wickUpColor: '#26a69a', wickDownColor: '#ef5350', borderVisible: false
+            });
+
+            volumeSeries = chart.addHistogramSeries({
+                priceFormat: { type: 'volume' },
+                priceScaleId: '', 
+            });
+            volumeSeries.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+
+            // Авто-ресайз
+            window.addEventListener('resize', () => {
+                if(chart) chart.resize(container.clientWidth, container.clientHeight);
+            });
+
+            log("График создан. Жду данные.");
+
+        } catch (e) {
+            log("Ошибка init: " + e.message, true);
+        }
+    }
+
+    setTimeout(initChart, 500);
+
+    // --- Обработка файла ---
+    document.getElementById('processBtn').addEventListener('click', function() {
+        const fileInput = document.getElementById('csvFileInput');
+        const file = fileInput.files[0];
+
+        if (!file) {
+            log("Файл не выбран!", true);
+            return;
+        }
+
+        log(`Читаю: ${file.name}...`);
+        const reader = new FileReader();
+        
+        reader.onload = function(e) {
+            try {
+                parseData(e.target.result);
+            } catch (err) {
+                log("Ошибка JS: " + err.message, true);
+            }
+        };
+        reader.readAsText(file);
+    });
+
+    function parseData(csvText) {
+        const lines = csvText.trim().split('\n');
+        log(`Всего строк: ${lines.length}. Парсинг...`);
+        
+        const candles = [];
+        const volumes = [];
+        let skipped = 0;
+
+        // i=1 (пропускаем заголовок Date,Open,Close...)
+        for (let i = 1; i < lines.length; i++) {
+            const line = lines[i].trim();
+            if (!line) continue;
+            
+            const parts = line.split(',');
+            
+            // В новом формате 10 колонок. 
+            // Но нам нужны только первые 8, поэтому проверка < 8 остается валидной.
+            if (parts.length < 8) { skipped++; continue; }
+
+            // 1. DATE (Col 0)
+            let time = 0;
+            try {
+                // "2024-12-15 06:00:00" -> replace -> "2024-12-15T06:00:00"
+                const dtStr = parts[0].trim().replace(' ', 'T');
+                const dateObj = new Date(dtStr);
+                if (isNaN(dateObj.getTime())) throw new Error("Invalid Date");
+                
+                // Timestamp (seconds) - offset
+                time = dateObj.getTime() / 1000 - (dateObj.getTimezoneOffset() * 60);
+            } catch (e) { skipped++; continue; }
+
+            // 2. DATA MAPPING
+            // 0: Date
+            // 1: Open
+            // 2: Close
+            // 3: High
+            // 4: Low
+            // 5: Spread (skip)
+            // 6: Body (skip)
+            // 7: NetVolume_USDT (TARGET)
+            // 8: TotalVolume (skip)
+            // 9: CountTrades (skip)
+
+            const open = parseFloat(parts[1]);
+            const close = parseFloat(parts[2]);
+            const high = parseFloat(parts[3]);
+            const low = parseFloat(parts[4]);
+            const netVol = parseFloat(parts[7]); 
+
+            if (isNaN(open) || isNaN(close)) { skipped++; continue; }
+
+            candles.push({ time, open, high, low, close });
+            
+            volumes.push({
+                time, 
+                value: netVol,
+                color: netVol >= 0 ? 'rgba(38, 166, 154, 0.5)' : 'rgba(239, 83, 80, 0.5)'
+            });
+        }
+
+        if (candles.length > 0) {
+            // Сортировка по времени обязательна
+            candles.sort((a, b) => a.time - b.time);
+            volumes.sort((a, b) => a.time - b.time);
+
+            if (candleSeries) {
+                candleSeries.setData(candles);
+                volumeSeries.setData(volumes);
+                chart.timeScale().fitContent();
+                log(`Успех! Свечей: ${candles.length}.`);
+            }
+        } else {
+            log("Данные не найдены или формат неверен.", true);
+        }
+    }
+</script>
+</body>
+</html>
